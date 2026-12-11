@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$EUID" -eq 0 ]]; then
+    echo "Error: Run this script as a regular user (not root / sudo)." >&2
+    exit 1
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
 source "Config.env"
 
 mkdir -p "$KEY_DIR"
@@ -60,11 +67,11 @@ else
         if [ "$is_encrypted" = true ]; then
             key_file="$KEY_DIR/${drive_name}.key"
 
-            if [ ! -f "$key_file" ]; then
-                echo "Generating user-owned keyfile at $key_file..."
-                dd if=/dev/urandom of="$key_file" bs=1024 count=4 status=none
-                chmod 600 "$key_file"
-                chown "$USERNAME:$USERNAME" "$key_file"
+            if sudo test ! -f "$key_file"; then
+                echo "Generating root-only keyfile at $key_file..."
+                sudo dd if=/dev/urandom of="$key_file" bs=1024 count=4 status=none
+                sudo chmod 600 "$key_file"
+                sudo chown root:root "$key_file"
             else
                 echo "Keyfile $key_file already exists. Using existing keyfile."
             fi
@@ -74,11 +81,16 @@ else
 
             echo "Unlocking $dev_path -> /dev/mapper/$drive_name..."
             sudo cryptsetup open "$dev_path" "$drive_name" --key-file "$key_file"
+            udevadm settle
 
             echo "$drive_name UUID=$part_uuid $key_file luks,nofail" | sudo tee -a /etc/crypttab >/dev/null
 
             target_dev="/dev/mapper/$drive_name"
-            inner_fs=$(lsblk -no FSTYPE "$target_dev" | head -n 1)
+            inner_fs=$(sudo blkid -o value -s TYPE "$target_dev")
+            if [[ -z "$inner_fs" ]]; then
+                echo "Error: Could not detect filesystem on $target_dev" >&2
+                exit 1
+            fi
             fstab_source="$target_dev"
         else
             target_dev="$dev_path"
@@ -102,22 +114,22 @@ else
         case "$inner_fs" in
             ntfs)
                 mount_fs="ntfs3"
-                mount_opts="defaults,nofail,uid=$USER_UID,gid=$USER_GID,umask=022"
+                mount_opts="defaults,nofail,x-systemd.device-timeout=10s,uid=$USER_UID,gid=$USER_GID,umask=022"
                 fs_pass=0
                 ;;
             exfat|vfat|fat32)
                 mount_fs="$inner_fs"
-                mount_opts="defaults,nofail,uid=$USER_UID,gid=$USER_GID,umask=022"
+                mount_opts="defaults,nofail,x-systemd.device-timeout=10s,uid=$USER_UID,gid=$USER_GID,umask=022"
                 fs_pass=2
                 ;;
             btrfs)
                 mount_fs="btrfs"
-                mount_opts="defaults,nofail"
+                mount_opts="defaults,nofail,x-systemd.device-timeout=10s"
                 fs_pass=0
                 ;;
             *)
                 mount_fs="$inner_fs"
-                mount_opts="defaults,nofail"
+                mount_opts="defaults,nofail,x-systemd.device-timeout=10s"
                 fs_pass=2
                 ;;
         esac
@@ -141,4 +153,40 @@ echo "================================================"
 echo "All chosen drives are unlocked, mounted, and configured!"
 
 chmod +x "Snapper Setup.sh"
-sudo reboot
+
+cat << 'EOF'
+
+================================================================================
+ Reboot Required Before Continuing
+================================================================================
+ Why this reboot is needed:
+   - Loads the newly installed/upgraded kernel and updated GPU initramfs
+   - Activates your new user groups (docker, libvirt, kvm, wireshark, etc.)
+   - Verifies that secondary drives in /etc/crypttab and /etc/fstab mount cleanly
+
+ After logging back in, continue the setup by running:
+   cd ~/LinuxInstall && "./Snapper Setup.sh"
+================================================================================
+EOF
+
+cancelled=false
+trap 'cancelled=true' INT
+for (( i=10; i>=1; i-- )); do
+    printf "\rRebooting in %2d seconds... (Press any key or Ctrl+C to cancel) " "$i"
+    if read -rsn1 -t 1 _ </dev/tty; then
+        cancelled=true
+        break
+    fi
+    if [[ "$cancelled" == true ]]; then
+        break
+    fi
+done
+echo
+trap - INT
+
+if [[ "$cancelled" == true ]]; then
+    echo "Reboot cancelled. Run 'sudo reboot' manually when ready, then run:"
+    echo "  cd ~/LinuxInstall && \"./Snapper Setup.sh\""
+else
+    sudo reboot
+fi

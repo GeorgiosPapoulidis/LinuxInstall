@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$EUID" -eq 0 ]]; then
+    echo "Error: Run this script as a regular user (not root / sudo)." >&2
+    exit 1
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
 source "Config.env"
 
 # Boot from the new system and continue with the rest of the commands
@@ -34,19 +41,43 @@ yay --sudoloop --save
 sudo pacman -S --needed --noconfirm flatpak
 sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-yay -S --needed --noconfirm \
-nvidia-580xx-dkms \
-nvidia-580xx-utils \
-lib32-nvidia-580xx-utils \
-nvidia-580xx-settings \
-libva-nvidia-driver
+if [[ "$GPU_DRIVER" == "nvidia-580xx" ]]; then
+    yay -S --needed --noconfirm \
+        nvidia-580xx-dkms \
+        nvidia-580xx-utils \
+        lib32-nvidia-580xx-utils \
+        nvidia-580xx-settings \
+        libva-nvidia-driver
+    sudo pacman -S --needed --noconfirm egl-wayland
+elif [[ "$GPU_DRIVER" == "nvidia-open" ]]; then
+    sudo pacman -S --needed --noconfirm \
+        nvidia-open-dkms \
+        nvidia-utils \
+        lib32-nvidia-utils \
+        nvidia-settings \
+        libva-nvidia-driver \
+        egl-wayland
+elif [[ "$GPU_DRIVER" == "amd" ]]; then
+    sudo pacman -S --needed --noconfirm \
+        mesa \
+        lib32-mesa \
+        vulkan-radeon \
+        lib32-vulkan-radeon
+elif [[ "$GPU_DRIVER" == "intel" ]]; then
+    sudo pacman -S --needed --noconfirm \
+        mesa \
+        lib32-mesa \
+        vulkan-intel \
+        lib32-vulkan-intel \
+        intel-media-driver \
+        libva-intel-driver
+else
+    echo "Error: Unknown GPU_DRIVER='$GPU_DRIVER' in Config.env" >&2
+    exit 1
+fi
 
 sudo pacman -S --needed --noconfirm \
-base-devel \
-git \
 tmux \
-flatpak \
-egl-wayland \
 openbsd-netcat \
 socat \
 jq \
@@ -56,13 +87,7 @@ lib32-vulkan-icd-loader \
 libva-utils \
 v4l2loopback-dkms \
 v4l2loopback-utils \
-solaar \
-piper \
-libratbag \
-openrgb \
-lact \
 lm_sensors \
-liquidctl \
 pipewire \
 wireplumber \
 pipewire-audio \
@@ -78,6 +103,8 @@ bluez-utils \
 blueman \
 cups \
 hplip \
+system-config-printer \
+cups-pk-helper \
 brightnessctl \
 network-manager-applet \
 udiskie \
@@ -114,7 +141,6 @@ ripgrep \
 fd \
 neovim \
 hyprland \
-hyprpaper \
 hyprlock \
 hypridle \
 hyprpicker \
@@ -144,6 +170,8 @@ satty \
 obs-studio \
 wl-clipboard \
 cliphist \
+breeze-cursors \
+ttf-liberation \
 ttf-jetbrains-mono-nerd \
 noto-fonts \
 noto-fonts-cjk \
@@ -152,8 +180,13 @@ papirus-icon-theme \
 thunar \
 thunar-archive-plugin \
 thunar-volman \
+xarchiver \
 gvfs \
+gvfs-mtp \
+gvfs-smb \
 tumbler \
+ffmpegthumbnailer \
+webp-pixbuf-loader \
 7zip \
 unrar \
 tar \
@@ -229,21 +262,50 @@ hyprshot \
 hyprsunset \
 wayfreeze-git \
 lib32-giflib \
-openrazer-meta \
 droidcam \
 v4l2loopback-dc-dkms \
 bambustudio-bin \
 wl-clip-persist \
 notepadqq \
-polychromatic \
 flutter-bin \
 android-studio \
-coolercontrol-bin \
 mkinitcpio-sd-numlock \
 vscodium-bin \
 rustdesk-bin \
 grayjay-bin \
 betterdiscordctl
+
+if [[ "$MACHINE_TYPE" == "desktop" ]]; then
+    sudo pacman -S --needed --noconfirm \
+        solaar \
+        piper \
+        libratbag \
+        openrgb \
+        lact \
+        liquidctl
+    yay -S --needed --noconfirm \
+        openrazer-meta \
+        polychromatic \
+        coolercontrol-bin
+elif [[ "$MACHINE_TYPE" == "laptop" ]]; then
+    sudo pacman -S --needed --noconfirm power-profiles-daemon
+elif [[ "$MACHINE_TYPE" == "any" ]]; then
+    sudo pacman -S --needed --noconfirm \
+        solaar \
+        piper \
+        libratbag \
+        openrgb \
+        lact \
+        liquidctl \
+        power-profiles-daemon
+    yay -S --needed --noconfirm \
+        openrazer-meta \
+        polychromatic \
+        coolercontrol-bin
+else
+    echo "Error: Unknown MACHINE_TYPE='$MACHINE_TYPE' in Config.env" >&2
+    exit 1
+fi
 
 flatpak install -y flathub \
 com.heroicgameslauncher.hgl \
@@ -267,6 +329,9 @@ EOF
 
 echo "v4l2loopback_dc" | sudo tee /etc/modules-load.d/droidcam.conf >/dev/null
 echo "options v4l2loopback_dc width=1920 height=1080" | sudo tee /etc/modprobe.d/droidcam.conf >/dev/null
+
+echo "v4l2loopback" | sudo tee /etc/modules-load.d/v4l2loopback.conf >/dev/null
+echo 'options v4l2loopback devices=1 video_nr=10 card_label="Virtual Camera" exclusive_caps=1 max_width=1920 max_height=1080' | sudo tee /etc/modprobe.d/v4l2loopback.conf >/dev/null
 
 mkdir -p "/home/${USERNAME}/.config"
 cat << 'EOF' > "/home/${USERNAME}/.config/droidcam"
@@ -297,10 +362,9 @@ sudo systemctl enable --now paccache.timer
 
 sudo sed -i 's/^#WIRELESS_REGDOM="GR"/WIRELESS_REGDOM="GR"/' /etc/conf.d/wireless-regdom
 
-sudo tee /etc/modules-load.d/openrgb.conf << 'EOF'
-i2c-dev
-i2c-piix4
-EOF
+# ==============================================================================
+# 5. Enabling services and setting user groups
+# ============================================================================== 
 
 sudo tee /etc/systemd/zram-generator.conf << 'EOF'
 [zram0]
@@ -313,18 +377,72 @@ sudo systemctl start systemd-zram-setup@zram0.service
 sudo systemctl enable bluetooth.service
 sudo systemctl enable cups.service
 sudo systemctl enable sshd.service
-sudo systemctl enable --now coolercontrold.service
-sudo systemctl enable --now openrgb.service
-sudo systemctl enable --now lactd.service
-sudo systemctl enable nvidia-persistenced.service
-sudo systemctl enable nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service
 sudo systemctl enable --now systemd-oomd.service
 sudo systemctl enable --now reflector.timer
 sudo systemctl enable --now btrfs-scrub@-.timer
 sudo systemctl enable --now libvirtd.service
+sudo virsh net-autostart default
 sudo systemctl enable --now docker.service
 sudo systemctl enable --now swayosd-libinput-backend.service
-systemctl --user enable openrazer-daemon.service
+
+if [[ "$MACHINE_TYPE" == "desktop" ]]; then
+    if grep -qm1 'AuthenticAMD' /proc/cpuinfo; then
+        sudo tee /etc/modules-load.d/openrgb.conf << 'EOF'
+i2c-dev
+i2c-piix4
+EOF
+    elif grep -qm1 'GenuineIntel' /proc/cpuinfo; then
+        sudo tee /etc/modules-load.d/openrgb.conf << 'EOF'
+i2c-dev
+i2c-i801
+EOF
+    fi
+    sudo systemctl enable --now coolercontrold.service
+    sudo systemctl enable --now openrgb.service
+    sudo systemctl enable --now lactd.service
+    systemctl --user enable openrazer-daemon.service
+    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode "$USERNAME"
+elif [[ "$MACHINE_TYPE" == "laptop" ]]; then
+    sudo systemctl enable --now power-profiles-daemon.service
+    sudo usermod -aG libvirt,kvm,docker,wireshark,gamemode "$USERNAME"
+elif [[ "$MACHINE_TYPE" == "any" ]]; then
+    sudo tee /etc/modules-load.d/openrgb.conf << 'EOF'
+i2c-dev
+i2c-piix4
+i2c-i801
+EOF
+    sudo systemctl enable --now coolercontrold.service
+    sudo systemctl enable --now openrgb.service
+    sudo systemctl enable --now lactd.service
+    sudo systemctl enable --now power-profiles-daemon.service
+    systemctl --user enable openrazer-daemon.service
+    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode "$USERNAME"
+fi
+
+sudo useradd -m -s /bin/bash -G docker "$SERVER_USERNAME"
+sudo loginctl enable-linger "$SERVER_USERNAME"
+
+xdg-user-dirs-update
+sudo pkgfile --update
+
+sudo sed -i 's/keyboard sd-vconsole/keyboard sd-vconsole sd-numlock/' /etc/mkinitcpio.conf
+
+if [[ "$GPU_DRIVER" == "nvidia-580xx" || "$GPU_DRIVER" == "nvidia-open" ]]; then
+    sudo systemctl enable nvidia-persistenced.service
+    sudo systemctl enable nvidia-suspend.service nvidia-resume.service
+    sudo tee /etc/modprobe.d/nvidia-power-management.conf << 'EOF'
+options nvidia NVreg_PreserveVideoMemoryAllocations=1
+options nvidia NVreg_TemporaryFilePath=/var/tmp
+EOF
+    sudo sed -i -E 's|^MODULES=\(([^)]*)\)|MODULES=(\1 nvidia nvidia_modeset nvidia_uvm nvidia_drm)|; s|^MODULES=\( |MODULES=(|' /etc/mkinitcpio.conf
+    sudo sed -i 's/modconf kms keyboard/modconf keyboard/' /etc/mkinitcpio.conf
+elif [[ "$GPU_DRIVER" == "amd" ]]; then
+    sudo sed -i -E 's|^MODULES=\(([^)]*)\)|MODULES=(\1 amdgpu)|; s|^MODULES=\( |MODULES=(|' /etc/mkinitcpio.conf
+elif [[ "$GPU_DRIVER" == "intel" ]]; then
+    :
+fi
+
+sudo mkinitcpio -P
 
 # ==============================================================================
 # 6. Setting colors in the terminal
@@ -335,34 +453,6 @@ cat << 'EOF' >> ~/.bashrc
 
 export PATH="$PATH:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin"
 EOF
-
-sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode "$USERNAME"
-
-sudo useradd -m -s /bin/bash -G docker "$SERVER_USERNAME"
-sudo loginctl enable-linger "$SERVER_USERNAME"
-
-xdg-user-dirs-update
-sudo pkgfile --update
-
-# ==============================================================================
-# 5. Enabling services and setting user groups
-# ============================================================================== 
-
-sudo tee /etc/modprobe.d/nvidia-power-management.conf << 'EOF'
-options nvidia NVreg_PreserveVideoMemoryAllocations=1
-options nvidia NVreg_TemporaryFilePath=/var/tmp
-EOF
-
-SWAP_OFFSET=$(sudo btrfs inspect-internal map-swapfile -r /swap/swapfile)
-
-sudo sed -i "s|\(GRUB_CMDLINE_LINUX_DEFAULT=\".*\)\"|\1 resume=/dev/mapper/${MAPPER_NAME} resume_offset=${SWAP_OFFSET}\"|" /etc/default/grub
-
-sudo grub-mkconfig -o /boot/grub/grub.cfg
-
-sudo sed -i 's/^MODULES=(nvme)/MODULES=(nvme nvidia nvidia_modeset nvidia_uvm nvidia_drm)/' /etc/mkinitcpio.conf
-sudo sed -i 's/keyboard sd-vconsole/keyboard sd-numlock sd-vconsole/' /etc/mkinitcpio.conf
-
-sudo mkinitcpio -P
 
 cat << 'EOF' >> ~/.bashrc
 

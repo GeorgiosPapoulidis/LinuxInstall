@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$EUID" -eq 0 ]]; then
+    echo "Error: Run this script as a regular user (not root / sudo)." >&2
+    exit 1
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
 source "Config.env"
 
-mkdir -p ~/.config/{hypr,waybar,dunst,rofi,kitty,gtk-3.0,gtk-4.0,qt5ct,qt6ct,environment.d,systemd/user}
+mkdir -p ~/.config/{hypr,waybar,dunst,rofi,kitty,gtk-3.0,gtk-4.0,qt5ct,qt6ct,environment.d,systemd/user,xdg-desktop-portal}
 mkdir -p ~/.config/wallust/templates
 mkdir -p ~/.local/bin
 mkdir -p ~/Pictures/{Wallpapers,Screenshots}
 mkdir -p ~/Videos/"Desktop Backgrounds"
 mkdir -p ~/.cache/wallpaper-videos
 
+cat << 'EOF' > ~/.config/xdg-desktop-portal/hyprland-portals.conf
+[preferred]
+default=hyprland;gtk
+org.freedesktop.impl.portal.FileChooser=gtk
+EOF
+
 WALL_DIR="$HOME/Videos/Desktop Backgrounds"
-RELEASE_TAG="v0.0.1"
+RELEASE_TAG="v0.0.1-alpha"
 API_URL="https://api.github.com/repos/GeorgiosPapoulidis/LinuxInstall/releases/tags/${RELEASE_TAG}"
 
 echo "Checking release assets for ${RELEASE_TAG}..."
@@ -44,10 +57,19 @@ fi
 magick -size 1920x1080 gradient:'#1e1e2e-#11111b' ~/.cache/current_wallpaper.png 2>/dev/null || \
     cp /usr/share/hypr/wall0.png ~/.cache/current_wallpaper.png 2>/dev/null || true
 
-gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
-gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark'
-gsettings set org.gnome.desktop.interface icon-theme 'Papirus-Dark'
-gsettings set org.gnome.desktop.interface font-name 'JetBrainsMono Nerd Font 10'
+gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface icon-theme 'Papirus-Dark' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface font-name 'JetBrainsMono Nerd Font 10' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface cursor-theme 'breeze_cursors' 2>/dev/null || true
+xdg-mime default firefox.desktop x-scheme-handler/http x-scheme-handler/https text/html
+xdg-mime default thunar.desktop inode/directory
+xdg-mime default firefox.desktop application/pdf
+xdg-mime default org.gnome.Loupe.desktop image/png image/jpeg image/webp image/gif image/bmp image/svg+xml
+xdg-mime default mpv.desktop video/mp4 video/x-matroska video/webm video/quicktime video/x-msvideo
+xdg-mime default io.bassi.Amberol.desktop audio/mpeg audio/flac audio/ogg audio/wav audio/mp4
+xdg-mime default notepadqq.desktop text/plain
+xdg-mime default xarchiver.desktop application/zip application/x-tar application/gzip application/x-7z-compressed application/vnd.rar
 
 cat << 'EOF' > ~/.config/gtk-3.0/settings.ini
 [Settings]
@@ -55,6 +77,8 @@ gtk-application-prefer-dark-theme=1
 gtk-theme-name=adw-gtk3-dark
 gtk-icon-theme-name=Papirus-Dark
 gtk-font-name=JetBrainsMono Nerd Font 10
+gtk-cursor-theme-name=breeze_cursors
+gtk-cursor-theme-size=24
 EOF
 
 cp ~/.config/gtk-3.0/settings.ini ~/.config/gtk-4.0/settings.ini
@@ -141,8 +165,8 @@ $inactive_border = rgba({{color0 | strip}}aa)
 EOF
 
 cat << 'EOF' > ~/.config/wallust/templates/waybar.css
-@define-color bg_main {{background}};
-@define-color bg_module {{color0}};
+@define-color bg_main alpha({{background}}, 0.78);
+@define-color bg_module alpha({{color0}}, 0.65);
 @define-color fg_main {{foreground}};
 @define-color accent_primary {{color4}};
 @define-color accent_secondary {{color5}};
@@ -154,8 +178,8 @@ EOF
 
 cat << 'EOF' > ~/.config/wallust/templates/rofi.rasi
 * {
-    bg: {{background}};
-    bg-alt: {{color0}};
+    bg: {{background}}e0;
+    bg-alt: {{color0}}bf;
     fg: {{foreground}};
     accent: {{color4}};
 }
@@ -242,6 +266,9 @@ rm -f "$PENDING_FILE"
 mapfile -d '' -t videos < <(find "$WALL_DIR" -maxdepth 1 -type f \( -iname "*.mp4" -o -iname "*.mkv" -o -iname "*.webm" -o -iname "*.mov" \) -print0 2>/dev/null)
 
 if (( ${#videos[@]} == 0 )); then
+    if [[ -f "$FRAME_IMG" ]] && ! pgrep -x mpvpaper >/dev/null 2>&1; then
+        mpvpaper -f -o "no-audio loop" '*' "$FRAME_IMG" >/dev/null 2>&1 &
+    fi
     exit 0
 fi
 
@@ -291,7 +318,7 @@ if (( src_h > max_h )); then
             nice -n 19 ffmpeg -y -loglevel error -i "$chosen_vid" \
                 -vf "scale=-2:${max_h}" -c:v libx264 -crf 22 -preset veryfast -an "${cached_vid}.tmp" 2>/dev/null
             [[ -f "${cached_vid}.tmp" ]] && mv "${cached_vid}.tmp" "$cached_vid"
-        ) &
+        ) 9>&- &
         scale_filter="vf=scale=-2:${max_h}"
     fi
 fi
@@ -381,6 +408,8 @@ check_monitors() {
         flush_pending_if_free
     done
 ) &
+POLL_PID=$!
+trap 'kill "$POLL_PID" 2>/dev/null || true' EXIT
 
 socat -U - UNIX-CONNECT:"$SOCK" | while IFS= read -r line; do
     case "$line" in
@@ -411,6 +440,7 @@ cat << 'EOF' > ~/.config/systemd/user/wallpaper-rotate.timer
 Description=Rotate Video Wallpaper Every 6 Hours
 
 [Timer]
+OnActiveSec=6h
 OnUnitActiveSec=6h
 
 [Install]
@@ -428,7 +458,7 @@ usage=$(df --output=pcent / | tail -n 1 | tr -dc '0-9')
 if (( usage >= 90 )); then
     zenity --warning \
         --title="Storage Alert: NVMe Pool Critical" \
-        --text="Btrfs pool usage on nvme0n1 is at ${usage}% (exceeds 90% threshold).\nOld snapshots or archived kernels should be pruned." \
+        --text="Btrfs pool usage on root drive is at ${usage}% (exceeds 90% threshold).\nOld snapshots or archived kernels should be pruned." \
         --width=420
 fi
 EOF
@@ -472,11 +502,57 @@ fi
 EOF
 chmod +x ~/.local/bin/dunst-status.sh
 
+cat << 'EOF' > ~/.local/bin/screenshot.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+SHOT_DIR="$HOME/Pictures/Screenshots"
+mkdir -p "$SHOT_DIR"
+
+MODE="${1:-region}"
+
+case "$MODE" in
+    region)
+        wayfreeze --hide-cursor --after-freeze-cmd '
+            region=$(slurp -d 2>/dev/null || true)
+            if [[ -n "$region" ]]; then
+                grim -g "$region" - | wl-copy
+            fi
+            pkill -x wayfreeze || true
+        '
+        ;;
+    annotate)
+        tmp_img=$(mktemp --suffix=.png)
+        trap 'rm -f "$tmp_img"' EXIT
+        wayfreeze --hide-cursor --after-freeze-cmd "
+            region=\$(slurp -d 2>/dev/null || true)
+            if [[ -n \"\$region\" ]]; then
+                grim -g \"\$region\" \"$tmp_img\"
+            fi
+            pkill -x wayfreeze || true
+        "
+        if [[ -s "$tmp_img" ]]; then
+            satty -f "$tmp_img" \
+                --copy-command wl-copy \
+                -o "${SHOT_DIR}/Screenshot_%Y-%m-%d_%H-%M-%S.png"
+        fi
+        ;;
+    window)
+        hyprshot -m window -o "$SHOT_DIR"
+        ;;
+    full)
+        hyprshot -m output -o "$SHOT_DIR"
+        ;;
+esac
+EOF
+chmod +x ~/.local/bin/screenshot.sh
+
 cat << 'EOF' > ~/.config/hypr/hypridle.conf
 general {
     lock_cmd = pidof hyprlock || hyprlock
     before_sleep_cmd = loginctl lock-session
     after_sleep_cmd = hyprctl dispatch dpms on
+    inhibit_sleep = 3
 }
 
 listener {
@@ -544,14 +620,61 @@ input-field {
 }
 EOF
 
+if [[ "$GPU_DRIVER" == "nvidia-580xx" ]]; then
+    cat << 'EOF' > ~/.config/hypr/gpu.conf
+env = GBM_BACKEND,nvidia-drm
+env = LIBVA_DRIVER_NAME,nvidia
+env = __GLX_VENDOR_LIBRARY_NAME,nvidia
+env = NVD_BACKEND,direct
+
+cursor {
+    no_hardware_cursors = 2
+}
+EOF
+elif [[ "$GPU_DRIVER" == "nvidia-open" ]]; then
+    cat << 'EOF' > ~/.config/hypr/gpu.conf
+env = GBM_BACKEND,nvidia-drm
+env = LIBVA_DRIVER_NAME,nvidia
+env = __GLX_VENDOR_LIBRARY_NAME,nvidia
+env = NVD_BACKEND,direct
+EOF
+elif [[ "$GPU_DRIVER" == "amd" ]]; then
+    cat << 'EOF' > ~/.config/hypr/gpu.conf
+# AMD GPU uses Mesa/VA-API defaults
+EOF
+elif [[ "$GPU_DRIVER" == "intel" ]]; then
+    cat << 'EOF' > ~/.config/hypr/gpu.conf
+# Intel GPU uses Mesa/VA-API defaults
+EOF
+else
+    echo "Error: Unknown GPU_DRIVER='$GPU_DRIVER' in Config.env" >&2
+    exit 1
+fi
+
+if [[ "$MACHINE_TYPE" == "laptop" || "$MACHINE_TYPE" == "any" ]]; then
+    cat << 'EOF' > ~/.config/hypr/input-device.conf
+input {
+    touchpad {
+        tap-to-click = true
+    }
+}
+EOF
+elif [[ "$MACHINE_TYPE" == "desktop" ]]; then
+    cat << 'EOF' > ~/.config/hypr/input-device.conf
+# Desktop input defaults
+EOF
+else
+    echo "Error: Unknown MACHINE_TYPE='$MACHINE_TYPE' in Config.env" >&2
+    exit 1
+fi
+
 cat << 'EOF' > ~/.config/hypr/hyprland.conf
 monitor = ,preferred,auto,1
 
 source = ~/.config/hypr/colors.conf
+source = ~/.config/hypr/gpu.conf
+source = ~/.config/hypr/input-device.conf
 
-env = LIBVA_DRIVER_NAME,nvidia
-env = __GLX_VENDOR_LIBRARY_NAME,nvidia
-env = NVD_BACKEND,direct
 env = ELECTRON_OZONE_PLATFORM_HINT,auto
 env = XDG_CURRENT_DESKTOP,Hyprland
 env = XDG_SESSION_TYPE,wayland
@@ -561,9 +684,12 @@ env = QT_QPA_PLATFORMTHEME,qt6ct
 env = QT_WAYLAND_DISABLE_WINDOWDECORATION,1
 env = GTK_THEME,adw-gtk3-dark
 env = XCURSOR_SIZE,24
+env = HYPRCURSOR_SIZE,24
+env = XCURSOR_THEME,breeze_cursors
+env = HYPRCURSOR_THEME,breeze_cursors
 
-exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
-exec-once = systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+exec-once = dbus-update-activation-environment --systemd --all
+exec-once = systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE
 exec-once = /usr/lib/hyprpolkitagent/hyprpolkitagent
 exec-once = xrdb -merge ~/.Xresources
 exec-once = ~/.local/bin/wallpaper-rotator.sh --boot
@@ -575,6 +701,7 @@ exec-once = swayosd-server
 exec-once = nm-applet --indicator
 exec-once = blueman-applet
 exec-once = udiskie --no-automount --smart-tray
+exec-once = wl-clip-persist --clipboard regular
 exec-once = wl-paste --type text --watch cliphist store
 exec-once = wl-paste --type image --watch cliphist store
 exec-once = hypridle
@@ -651,6 +778,10 @@ misc {
     mouse_move_focuses_monitor = false
 }
 
+xwayland {
+    force_zero_scaling = true
+}
+
 windowrule = immediate on, match:class ^(steam_app_.*)$
 windowrule = opacity 0.90 0.82, match:class ^(kitty)$
 windowrule = opacity 0.92 0.85, match:class ^(thunar)$
@@ -678,6 +809,8 @@ bind = $mainMod, M, fullscreen, 1
 bind = $mainMod, D, exec, rofi -show drun -show-icons
 bind = $mainMod, C, exec, cliphist list | rofi -dmenu -p "Clipboard" | cliphist decode | wl-copy
 bind = $mainMod, N, exec, dunstctl set-paused toggle
+bind = $mainMod SHIFT, N, exec, pkill -x hyprsunset || hyprsunset -t 4500
+bind = $mainMod SHIFT, P, exec, hyprpicker -a
 bind = $mainMod, L, exec, hyprlock
 bind = $mainMod, X, exec, ~/.local/bin/powermenu.sh
 bind = CTRL ALT, Delete, exec, ~/.local/bin/powermenu.sh
@@ -689,10 +822,11 @@ bind = ALT, Tab, bringactivetotop,
 bind = $mainMod, Tab, togglespecialworkspace, magic
 bind = $mainMod SHIFT, Tab, movetoworkspace, special:magic
 
-bind = , Print, exec, grim -g "$(slurp)" - | wl-copy
-bind = $mainMod SHIFT, S, exec, grim -g "$(slurp)" - | wl-copy
-bind = SHIFT, Print, exec, grim -g "$(slurp)" - | swappy -f -
-bind = CTRL, Print, exec, grim ~/Pictures/Screenshots/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png
+bind = , Print, exec, ~/.local/bin/screenshot.sh region
+bind = $mainMod SHIFT, S, exec, ~/.local/bin/screenshot.sh region
+bind = SHIFT, Print, exec, ~/.local/bin/screenshot.sh annotate
+bind = ALT, Print, exec, ~/.local/bin/screenshot.sh window
+bind = CTRL, Print, exec, ~/.local/bin/screenshot.sh full
 
 bindel = , XF86AudioRaiseVolume, exec, swayosd-client --output-volume raise
 bindel = , XF86AudioLowerVolume, exec, swayosd-client --output-volume lower

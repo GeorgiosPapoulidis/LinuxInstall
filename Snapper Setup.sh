@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "$EUID" -eq 0 ]]; then
+    echo "Error: Run this script as a regular user (not root / sudo)." >&2
+    exit 1
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
 source "Config.env"
 
 sudo pacman -S --noconfirm --needed snapper grub-btrfs inotify-tools snap-pac sbsigntools mokutil openssl linux-headers
-
-sudo btrfs quota enable /
-sudo btrfs quota enable /home
 
 sudo umount /.snapshots 2>/dev/null || true
 sudo rm -rf /.snapshots
@@ -64,28 +68,11 @@ sudo systemctl enable --now snapper-timeline.timer
 sudo systemctl enable --now snapper-cleanup.timer
 sudo systemctl enable --now grub-btrfsd.service
 
-sudo tee /usr/local/bin/flatpak >/dev/null << 'EOF'
-#!/usr/bin/env bash
-set -eo pipefail
-
-REAL_FLATPAK="/usr/bin/flatpak"
-CMD="${1:-}"
-
-case "$CMD" in
-    install|update|uninstall|remove)
-        SNAP_NUM=$(sudo snapper -c root create -t pre -p -c number -d "flatpak $CMD")
-        trap 'sudo snapper -c root create -t post --pre-number "$SNAP_NUM" -c number -d "flatpak $CMD"' EXIT
-        ;;
-esac
-
-"$REAL_FLATPAK" "$@"
-EOF
-sudo chmod 755 /usr/local/bin/flatpak
-
 MOK_DIR="/home/${USERNAME}/Security/MOK"
-sudo mkdir -p "$MOK_DIR"
+mkdir -p "/home/${USERNAME}/Security" "$MOK_DIR"
+chmod 700 "/home/${USERNAME}/Security" "$MOK_DIR"
 
-if [[ ! -f "${MOK_DIR}/MOK.priv" ]]; then
+if sudo test ! -f "${MOK_DIR}/MOK.priv"; then
     sudo openssl req -new -x509 -newkey rsa:4096 \
         -keyout "${MOK_DIR}/MOK.priv" \
         -outform DER -out "${MOK_DIR}/MOK.der" \
@@ -94,15 +81,14 @@ if [[ ! -f "${MOK_DIR}/MOK.priv" ]]; then
     sudo openssl x509 -inform DER -in "${MOK_DIR}/MOK.der" -out "${MOK_DIR}/MOK.pem"
 fi
 
-sudo chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}/Security"
-sudo chmod 700 "$MOK_DIR"
+sudo chown "${USERNAME}:${USERNAME}" "/home/${USERNAME}/Security" "$MOK_DIR"
+sudo chmod 700 "/home/${USERNAME}/Security" "$MOK_DIR"
+sudo chown root:root "${MOK_DIR}/MOK.priv"
 sudo chmod 600 "${MOK_DIR}/MOK.priv"
+sudo chown "${USERNAME}:${USERNAME}" "${MOK_DIR}/MOK.der" "${MOK_DIR}/MOK.pem"
 sudo chmod 644 "${MOK_DIR}/MOK.der" "${MOK_DIR}/MOK.pem"
 
-# BIOS / FIRMWARE ACTION REQUIRED:
-# 1. Run `sudo mokutil --import /home/$USERNAME/Security/MOK/MOK.der` and set a one-time password.
-# 2. Reboot into UEFI/BIOS settings: disable CSM/Legacy Boot and enable Secure Boot (Standard Mode).
-# 3. If not using `shim-signed` with GRUB, enroll `/home/$USERNAME/Security/MOK/MOK.der` into the UEFI DB (Signature Database) directly inside your BIOS Key Management menu, or ensure your bootloader delegates to MOKManager on reboot to select "Enroll MOK" -> "Continue" -> enter your one-time password.
+sudo cp "${MOK_DIR}/MOK.der" /boot/efi/MOK.der
 
 sudo mkdir -p /etc/dkms/framework.conf.d
 sudo tee /etc/dkms/framework.conf.d/signing.conf >/dev/null << EOF
@@ -111,20 +97,19 @@ mok_certificate="${MOK_DIR}/MOK.der"
 sign_file="/usr/lib/modules/\$kernelver/build/scripts/sign-file"
 EOF
 
-sudo tee /usr/local/sbin/sign-kernel-and-modules >/dev/null << EOF
+sudo tee /usr/local/sbin/sign-modules >/dev/null << EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
 MOK_PRIV="${MOK_DIR}/MOK.priv"
 MOK_DER="${MOK_DIR}/MOK.der"
-MOK_PEM="${MOK_DIR}/MOK.pem"
 
 [[ -f "\$MOK_PRIV" && -f "\$MOK_DER" ]] || exit 0
 
 for kdir in /usr/lib/modules/*; do
     [[ -d "\$kdir" ]] || continue
     kver="\${kdir##*/}"
-    [[ "\$kver" == ".staging" || "\$kver" == ".archived" ]] && continue
+    [[ "\$kver" == ".staging" || "\$kver" == ".archived" || "\$kver" == *-eac* ]] && continue
 
     SIGN_FILE="\${kdir}/build/scripts/sign-file"
     if [[ -x "\$SIGN_FILE" ]]; then
@@ -143,16 +128,36 @@ for kdir in /usr/lib/modules/*; do
         done < <(find "\$kdir/updates" "\$kdir/extramodules" "\$kdir/kernel/drivers/media" -type f \( -name "*.ko" -o -name "*.ko.zst" -o -name "*.ko.xz" \) -print0 2>/dev/null || true)
     fi
 done
+EOF
+sudo chmod 755 /usr/local/sbin/sign-modules
+
+sudo tee /usr/local/sbin/sign-kernel-and-grub >/dev/null << EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+MOK_PRIV="${MOK_DIR}/MOK.priv"
+MOK_PEM="${MOK_DIR}/MOK.pem"
+
+[[ -f "\$MOK_PRIV" && -f "\$MOK_PEM" ]] || exit 0
 
 for vmlinuz in /boot/vmlinuz-*; do
     [[ -f "\$vmlinuz" ]] || continue
+    [[ "\$vmlinuz" == *-eac* ]] && continue
     if ! sbverify --cert "\$MOK_PEM" "\$vmlinuz" >/dev/null 2>&1; then
         sbsign --key "\$MOK_PRIV" --cert "\$MOK_PEM" --output "\${vmlinuz}.signed" "\$vmlinuz"
         mv "\${vmlinuz}.signed" "\$vmlinuz"
     fi
 done
+
+for efi_bin in "/boot/efi/EFI/${BOOTLOADER_ID}/grubx64.efi" "/boot/efi/EFI/BOOT/BOOTX64.EFI"; do
+    [[ -f "\$efi_bin" ]] || continue
+    if ! sbverify --cert "\$MOK_PEM" "\$efi_bin" >/dev/null 2>&1; then
+        sbsign --key "\$MOK_PRIV" --cert "\$MOK_PEM" --output "\${efi_bin}.signed" "\$efi_bin"
+        mv "\${efi_bin}.signed" "\$efi_bin"
+    fi
+done
 EOF
-sudo chmod 755 /usr/local/sbin/sign-kernel-and-modules
+sudo chmod 755 /usr/local/sbin/sign-kernel-and-grub
 
 sudo touch /etc/kernel-pinned.conf
 
@@ -167,6 +172,7 @@ for vmlinuz in /boot/vmlinuz-*; do
     [[ -e "$vmlinuz" ]] || continue
     name="${vmlinuz#/boot/vmlinuz-}"
 
+    [[ "$name" == *-eac* ]] && continue
     if [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
         continue
     fi
@@ -240,7 +246,7 @@ sudo tee /usr/local/sbin/kernel-archive-post >/dev/null << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-/usr/local/sbin/sign-kernel-and-modules
+/usr/local/sbin/sign-kernel-and-grub
 
 if [[ -f /boot/.staging/vmlinuz.tmp ]]; then
     kver=""
@@ -273,6 +279,7 @@ declare -A active_kvers=()
 for vmlinuz in /boot/vmlinuz-*; do
     [[ -e "$vmlinuz" ]] || continue
     name="${vmlinuz#/boot/vmlinuz-}"
+    [[ "$name" == *-eac* ]] && continue
     if [[ ! "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
         kver=$(file -bL "$vmlinuz" | grep -oP 'version \K[^ ]+' || true)
         [[ -n "$kver" ]] && active_kvers["$kver"]=1
@@ -284,7 +291,7 @@ if [[ -f /etc/kernel-pinned.conf ]]; then
     while IFS= read -r line; do
         line="${line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"
-        line="${line\%"${line##*[![:space:]]}"}"
+        line="${line%"${line##*[![:space:]]}"}"
         [[ -n "$line" ]] && pinned_kvers["$line"]=1
     done < /etc/kernel-pinned.conf
 fi
@@ -295,12 +302,13 @@ declare -A archive_mtime=()
 for vmlinuz in /boot/vmlinuz-*; do
     [[ -e "$vmlinuz" ]] || continue
     kver="${vmlinuz#/boot/vmlinuz-}"
+    [[ "$kver" == *-eac* ]] && continue
     if [[ "$kver" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
         if [[ -n "${active_kvers[$kver]:-}" ]]; then
             rm -f "/boot/vmlinuz-${kver}" "/boot/initramfs-${kver}.img" "/boot/initramfs-${kver}-fallback.img"
             continue
         fi
-        archive_mtime["$kver"]=$(stat -c \%Y "$vmlinuz")
+        archive_mtime["$kver"]=$(stat -c %Y "$vmlinuz")
     fi
 done
 
@@ -352,13 +360,29 @@ sudo tee /etc/pacman.d/hooks/05-kernel-archive-pre.hook >/dev/null << 'EOF'
 [Trigger]
 Operation = Upgrade
 Operation = Remove
-Type = Path
-Target = usr/lib/modules/*/vmlinuz
+Type = Package
+Target = linux
 
 [Action]
 Description = Staging current kernel, initramfs, and modules to single temporary backup...
 When = PreTransaction
 Exec = /usr/local/sbin/kernel-archive-pre
+EOF
+
+sudo tee /etc/pacman.d/hooks/85-sign-modules.hook >/dev/null << 'EOF'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/src/*/dkms.conf
+Target = usr/lib/modules/*/updates/*
+Target = usr/lib/modules/*/extramodules/*
+
+[Action]
+Description = Signing kernel modules before initramfs generation...
+When = PostTransaction
+Exec = /usr/local/sbin/sign-modules
 EOF
 
 sudo tee /etc/pacman.d/hooks/99-kernel-archive-post.hook >/dev/null << 'EOF'
@@ -371,15 +395,17 @@ Target = usr/lib/modules/*/vmlinuz
 Target = usr/src/*/dkms.conf
 Target = usr/lib/modules/*/updates/*
 Target = usr/lib/modules/*/extramodules/*
+Target = usr/lib/grub/*
 
 [Action]
-Description = Signing kernels/modules, promoting staged backup, and updating GRUB...
+Description = Signing kernels/GRUB, promoting staged backup, and updating GRUB...
 When = PostTransaction
 Exec = /usr/local/sbin/kernel-archive-post
 EOF
 
-sudo /usr/local/sbin/sign-kernel-and-modules
+sudo /usr/local/sbin/sign-modules
 sudo mkinitcpio -P
+sudo /usr/local/sbin/sign-kernel-and-grub
 sudo grub-mkconfig -o /boot/grub/grub.cfg
 
 chmod +x "Nvim Setup.sh"
