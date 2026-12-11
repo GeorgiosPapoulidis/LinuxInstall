@@ -271,6 +271,11 @@ sed -i "s|^#GRUB_SAVEDEFAULT=.*|GRUB_SAVEDEFAULT=true|" /etc/default/grub
 sed -i "s|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=3|" /etc/default/grub
 sed -i "s|^#GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|" /etc/default/grub
 sed -i "s|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"$BOOTLOADER_ID\"|" /etc/default/grub
+if grep -q '^#\?GRUB_TOP_LEVEL=' /etc/default/grub; then
+    sed -i 's|^#\?GRUB_TOP_LEVEL=.*|GRUB_TOP_LEVEL="/boot/vmlinuz-linux"|' /etc/default/grub
+else
+    echo 'GRUB_TOP_LEVEL="/boot/vmlinuz-linux"' >> /etc/default/grub
+fi
 
 if [[ ( "$GPU_DRIVER" == "nvidia-580xx" || "$GPU_DRIVER" == "nvidia-open" ) && ( "$DISK_TYPE" == "nvme" || "$DISK_TYPE" == "ssd" ) ]]; then
     sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash loglevel=3 rd.udev.log_priority=3 rd.luks.name=\${UUID}=${MAPPER_NAME} root=/dev/mapper/${MAPPER_NAME} rootflags=subvol=${SUBVOL_ROOT} rd.luks.options=discard nvidia_drm.modeset=1 nvidia_drm.fbdev=1\"|" /etc/default/grub

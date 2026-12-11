@@ -10,7 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 source "Config.env"
 
-sudo pacman -S --noconfirm --needed snapper grub-btrfs inotify-tools snap-pac sbsigntools mokutil openssl linux-headers
+sudo pacman -S --noconfirm --needed snapper grub-btrfs inotify-tools snap-pac sbctl mokutil openssl linux-headers
 
 sudo umount /.snapshots 2>/dev/null || true
 sudo rm -rf /.snapshots
@@ -68,32 +68,34 @@ sudo systemctl enable --now snapper-timeline.timer
 sudo systemctl enable --now snapper-cleanup.timer
 sudo systemctl enable --now grub-btrfsd.service
 
-MOK_DIR="/home/${USERNAME}/Security/MOK"
-mkdir -p "/home/${USERNAME}/Security" "$MOK_DIR"
-chmod 700 "/home/${USERNAME}/Security" "$MOK_DIR"
+SBCTL_KEYS_DIR="/var/lib/sbctl/keys"
+DKMS_DB_KEY="${SBCTL_KEYS_DIR}/db/db.key"
+DKMS_DB_PEM="${SBCTL_KEYS_DIR}/db/db.pem"
+DKMS_DB_DER="/etc/dkms/sbctl-db.der"
+SBCTL_BACKUP_DIR="/home/${USERNAME}/Security/sbctl-backup"
 
-if sudo test ! -f "${MOK_DIR}/MOK.priv"; then
-    sudo openssl req -new -x509 -newkey rsa:4096 \
-        -keyout "${MOK_DIR}/MOK.priv" \
-        -outform DER -out "${MOK_DIR}/MOK.der" \
-        -nodes -days 36500 \
-        -subj "/CN=${USERNAME} Arch Kernel Signing Key/"
-    sudo openssl x509 -inform DER -in "${MOK_DIR}/MOK.der" -out "${MOK_DIR}/MOK.pem"
+if sudo test ! -f "$DKMS_DB_KEY"; then
+    sudo sbctl create-keys
 fi
 
-sudo chown "${USERNAME}:${USERNAME}" "/home/${USERNAME}/Security" "$MOK_DIR"
-sudo chmod 700 "/home/${USERNAME}/Security" "$MOK_DIR"
-sudo chown root:root "${MOK_DIR}/MOK.priv"
-sudo chmod 600 "${MOK_DIR}/MOK.priv"
-sudo chown "${USERNAME}:${USERNAME}" "${MOK_DIR}/MOK.der" "${MOK_DIR}/MOK.pem"
-sudo chmod 644 "${MOK_DIR}/MOK.der" "${MOK_DIR}/MOK.pem"
-
-sudo cp "${MOK_DIR}/MOK.der" /boot/efi/MOK.der
-
 sudo mkdir -p /etc/dkms/framework.conf.d
+sudo openssl x509 -in "$DKMS_DB_PEM" -outform DER -out "$DKMS_DB_DER"
+sudo chmod 644 "$DKMS_DB_DER"
+
+mkdir -p "/home/${USERNAME}/Security"
+chmod 700 "/home/${USERNAME}/Security"
+sudo mkdir -p "$SBCTL_BACKUP_DIR"
+sudo cp -a /var/lib/sbctl/keys "$SBCTL_BACKUP_DIR/"
+if sudo test -f /var/lib/sbctl/GUID; then
+    sudo cp -a /var/lib/sbctl/GUID "$SBCTL_BACKUP_DIR/"
+fi
+sudo chown -R root:root "$SBCTL_BACKUP_DIR"
+sudo find "$SBCTL_BACKUP_DIR" -type d -exec chmod 700 {} +
+sudo find "$SBCTL_BACKUP_DIR" -type f -exec chmod 600 {} +
+
 sudo tee /etc/dkms/framework.conf.d/signing.conf >/dev/null << EOF
-mok_signing_key="${MOK_DIR}/MOK.priv"
-mok_certificate="${MOK_DIR}/MOK.der"
+mok_signing_key="${DKMS_DB_KEY}"
+mok_certificate="${DKMS_DB_DER}"
 sign_file="/usr/lib/modules/\$kernelver/build/scripts/sign-file"
 EOF
 
@@ -101,10 +103,10 @@ sudo tee /usr/local/sbin/sign-modules >/dev/null << EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-MOK_PRIV="${MOK_DIR}/MOK.priv"
-MOK_DER="${MOK_DIR}/MOK.der"
+SIGN_KEY="${DKMS_DB_KEY}"
+SIGN_DER="${DKMS_DB_DER}"
 
-[[ -f "\$MOK_PRIV" && -f "\$MOK_DER" ]] || exit 0
+[[ -f "\$SIGN_KEY" && -f "\$SIGN_DER" ]] || exit 0
 
 for kdir in /usr/lib/modules/*; do
     [[ -d "\$kdir" ]] || continue
@@ -115,14 +117,14 @@ for kdir in /usr/lib/modules/*; do
     if [[ -x "\$SIGN_FILE" ]]; then
         while IFS= read -r -d '' mod; do
             if [[ "\$mod" == *.ko ]]; then
-                "\$SIGN_FILE" sha512 "\$MOK_PRIV" "\$MOK_DER" "\$mod"
+                "\$SIGN_FILE" sha512 "\$SIGN_KEY" "\$SIGN_DER" "\$mod"
             elif [[ "\$mod" == *.ko.zst ]]; then
                 zstd -dfq "\$mod" -o "\${mod%.zst}"
-                "\$SIGN_FILE" sha512 "\$MOK_PRIV" "\$MOK_DER" "\${mod%.zst}"
+                "\$SIGN_FILE" sha512 "\$SIGN_KEY" "\$SIGN_DER" "\${mod%.zst}"
                 zstd -fq --rm "\${mod%.zst}" -o "\$mod"
             elif [[ "\$mod" == *.ko.xz ]]; then
                 xz -dfk "\$mod"
-                "\$SIGN_FILE" sha512 "\$MOK_PRIV" "\$MOK_DER" "\${mod%.xz}"
+                "\$SIGN_FILE" sha512 "\$SIGN_KEY" "\$SIGN_DER" "\${mod%.xz}"
                 xz -fz "\${mod%.xz}"
             fi
         done < <(find "\$kdir/updates" "\$kdir/extramodules" "\$kdir/kernel/drivers/media" -type f \( -name "*.ko" -o -name "*.ko.zst" -o -name "*.ko.xz" \) -print0 2>/dev/null || true)
@@ -135,26 +137,22 @@ sudo tee /usr/local/sbin/sign-kernel-and-grub >/dev/null << EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
-MOK_PRIV="${MOK_DIR}/MOK.priv"
-MOK_PEM="${MOK_DIR}/MOK.pem"
-
-[[ -f "\$MOK_PRIV" && -f "\$MOK_PEM" ]] || exit 0
+[[ -f "${DKMS_DB_KEY}" && -f "${DKMS_DB_PEM}" ]] || exit 0
 
 for vmlinuz in /boot/vmlinuz-*; do
     [[ -f "\$vmlinuz" ]] || continue
-    [[ "\$vmlinuz" == *-eac* ]] && continue
-    if ! sbverify --cert "\$MOK_PEM" "\$vmlinuz" >/dev/null 2>&1; then
-        sbsign --key "\$MOK_PRIV" --cert "\$MOK_PEM" --output "\${vmlinuz}.signed" "\$vmlinuz"
-        mv "\${vmlinuz}.signed" "\$vmlinuz"
+    name="\${vmlinuz#/boot/vmlinuz-}"
+    [[ "\$name" == *-eac* ]] && continue
+    if [[ "\$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+        sbctl sign "\$vmlinuz"
+    else
+        sbctl sign -s "\$vmlinuz"
     fi
 done
 
 for efi_bin in "/boot/efi/EFI/${BOOTLOADER_ID}/grubx64.efi" "/boot/efi/EFI/BOOT/BOOTX64.EFI"; do
     [[ -f "\$efi_bin" ]] || continue
-    if ! sbverify --cert "\$MOK_PEM" "\$efi_bin" >/dev/null 2>&1; then
-        sbsign --key "\$MOK_PRIV" --cert "\$MOK_PEM" --output "\${efi_bin}.signed" "\$efi_bin"
-        mv "\${efi_bin}.signed" "\$efi_bin"
-    fi
+    sbctl sign -s "\$efi_bin"
 done
 EOF
 sudo chmod 755 /usr/local/sbin/sign-kernel-and-grub
