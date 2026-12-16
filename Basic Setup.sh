@@ -123,6 +123,7 @@ snap-pac \
 grub-btrfs \
 inotify-tools \
 pacman-contrib \
+informant \
 reflector \
 zram-generator \
 cmake \
@@ -254,6 +255,8 @@ shellcheck \
 libusbmuxd \
 android-tools \
 shfmt
+
+sudo informant read --all
 
 yay -S --needed --noconfirm \
 mpvpaper \
@@ -401,10 +404,10 @@ EOF
     sudo systemctl enable --now openrgb.service
     sudo systemctl enable --now lactd.service
     systemctl --user enable openrazer-daemon.service
-    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode "$USERNAME"
+    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode,informant "$USERNAME"
 elif [[ "$MACHINE_TYPE" == "laptop" ]]; then
     sudo systemctl enable --now power-profiles-daemon.service
-    sudo usermod -aG libvirt,kvm,docker,wireshark,gamemode "$USERNAME"
+    sudo usermod -aG libvirt,kvm,docker,wireshark,gamemode,informant "$USERNAME"
 elif [[ "$MACHINE_TYPE" == "any" ]]; then
     sudo tee /etc/modules-load.d/openrgb.conf << 'EOF'
 i2c-dev
@@ -416,7 +419,7 @@ EOF
     sudo systemctl enable --now lactd.service
     sudo systemctl enable --now power-profiles-daemon.service
     systemctl --user enable openrazer-daemon.service
-    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode "$USERNAME"
+    sudo usermod -aG libvirt,kvm,docker,wireshark,openrazer,gamemode,informant "$USERNAME"
 fi
 
 sudo useradd -m -s /bin/bash -G docker "$SERVER_USERNAME"
