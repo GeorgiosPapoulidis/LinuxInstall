@@ -688,9 +688,10 @@ env = HYPRCURSOR_SIZE,24
 env = XCURSOR_THEME,breeze_cursors
 env = HYPRCURSOR_THEME,breeze_cursors
 
+# Autostart apps & background services (add more `exec-once = ...` lines below)
 exec-once = dbus-update-activation-environment --systemd --all
 exec-once = systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE
-exec-once = /usr/lib/hyprpolkitagent/hyprpolkitagent
+exec-once = systemctl --user start hyprpolkitagent
 exec-once = xrdb -merge ~/.Xresources
 exec-once = ~/.local/bin/wallpaper-rotator.sh --boot
 exec-once = ~/.local/bin/wallpaper-watcher.sh
