@@ -285,11 +285,11 @@ if [[ "$MACHINE_TYPE" == "desktop" ]]; then
         libratbag \
         openrgb \
         lact \
-        liquidctl
+        liquidctl \
+        coolercontrol
     yay -S --needed --noconfirm \
         openrazer-meta \
-        polychromatic \
-        coolercontrol-bin
+        polychromatic
 elif [[ "$MACHINE_TYPE" == "laptop" ]]; then
     sudo pacman -S --needed --noconfirm power-profiles-daemon
 elif [[ "$MACHINE_TYPE" == "any" ]]; then
@@ -300,11 +300,11 @@ elif [[ "$MACHINE_TYPE" == "any" ]]; then
         openrgb \
         lact \
         liquidctl \
+        coolercontrol \
         power-profiles-daemon
     yay -S --needed --noconfirm \
         openrazer-meta \
-        polychromatic \
-        coolercontrol-bin
+        polychromatic
 else
     echo "Error: Unknown MACHINE_TYPE='$MACHINE_TYPE' in Config.env" >&2
     exit 1

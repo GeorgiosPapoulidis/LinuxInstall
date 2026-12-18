@@ -522,7 +522,7 @@ return {
 }
 EOF
 
-nvim --headless "+Lazy! sync" +qa || echo "Warning: Lazy sync finished with errors; continuing setup."
+nvim --headless "+Lazy! sync" "+MasonToolsInstallSync" "+TSUpdateSync" +qa || echo "Warning: Lazy/Mason/Treesitter sync finished with errors; continuing setup."
 
 chmod +x "Hyprland Setup.sh"
 echo "Executing Hyprland Setup.sh"
